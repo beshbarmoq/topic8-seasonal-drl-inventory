@@ -1,0 +1,9 @@
+# Exact solver, heuristics, simulation (everything in the notebook)
+numpy>=1.24
+matplotlib>=3.7
+jupyter
+
+# Learning agents (PPO and A2C), next step
+gymnasium>=0.29
+stable-baselines3>=2.3
+torch>=2.1
