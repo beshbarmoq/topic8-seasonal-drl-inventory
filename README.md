@@ -16,8 +16,8 @@ To what extent can deep reinforcement learning exploit observable changes in dem
 | A. Replication | Solves the paper's lost-sales model exactly (relative value iteration) and evaluates base-stock, capped base-stock and the 1- and 2-period myopic policies. All 24 optimality gaps match the paper's Figure 2 within 0.1 percentage points. | done |
 | B. Seasonal extension | Adds the season phase to the state (4 high + 4 low periods, Poisson demand), solves the new MDP exactly and calibrates season-dependent heuristics in 12 settings. | done |
 | C. Simulation | Runs policies on common random demand paths; simulated costs match the exact values within 0.3 %. | done |
-| D. RL environment | Gymnasium-style environment (reset/step) for the same model. | done |
-| E. PPO and A2C | Training with Stable-Baselines3, scored exactly against the optimum. | next |
+| D. RL environment | Gymnasium environment for the same model (`src/rl_env.py`), checked against the exact model. | done |
+| E. PPO and A2C | Training with Stable-Baselines3 in 4 settings × 3 seeds, every trained policy scored exactly against the optimum; PPO also trained without the phase. | done |
 
 ## The model in one paragraph
 
@@ -29,11 +29,16 @@ Each period the planner sees the season phase, the stock on hand and every order
 git clone https://github.com/beshbarmoq/topic8-seasonal-drl-inventory.git
 cd topic8-seasonal-drl-inventory
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install numpy matplotlib jupyter
+pip install -r requirements.txt
+```
+
+Parts A–D (exact solver, heuristics, simulation):
+
+```bash
 jupyter notebook notebooks/topic8_inventory_models.ipynb   # then "Run All", about 12 minutes
 ```
 
-For a quick check (a few seconds):
+A check in a few seconds:
 
 ```python
 import sys; sys.path.insert(0, "src")
@@ -41,33 +46,90 @@ from seasonal_inventory import Season
 print(Season([5], p=4, l=2).average_cost())   # 4.3953, the paper's optimum for p = 4, l = 2
 ```
 
+Part E (learning agents):
+
+```bash
+python scripts/check_env.py                              # environment vs. exact model, ~10 s
+python scripts/train.py --algo ppo --p 4 --l 2 --seed 0 --steps 2000000   # one run, ~9 min on one CPU core
+python scripts/run_experiments.py configs/tuning.json --parallel 2   # 12 tuning runs, ~20 min on 2 cores
+python scripts/run_experiments.py configs/main.json --parallel 2     # 30 main runs, ~2 h on 2 cores
+python scripts/summarize.py                              # tables in results/rl/, figures in figures/
+python scripts/reevaluate.py                             # optional: re-score every saved model exactly
+```
+
+`run_experiments.py` skips runs whose result file already exists, so delete `results/rl/<run>.json` to repeat a run. No GPU is needed.
+
+## How the learning agents are set up and scored
+
+**Environment** (`src/rl_env.py`). Same dynamics as the exact model, including the cap of 50 units on stock. The agent observes the phase as a one-hot vector (8 numbers) plus the scaled pipeline (s0/50, s1/20, …). Reward = −cost/10. Episodes last 200 periods and are truncated, not terminated, so Stable-Baselines3 bootstraps the value at the cut. Each episode starts in a random phase with a random pipeline. Without the phase (`--no-phase`) the agent sees only the pipeline.
+
+**Scoring** (`src/rl_eval.py`). Every 100,000 steps we read the most likely order of the network in every (phase, state) pair, 8 × 1,071 states for *l* = 2 and 8 × 22,491 for *l* = 3, and evaluate that fixed policy exactly with the same solver that gives the optimum. The gap is (policy cost − optimal cost) / optimal cost. This avoids simulation noise. We also report the cost of the stochastic policy (the network samples its order) over 50,000 simulated periods.
+
+**Network.** Hidden layers 150-120-80-20 with ReLU, as in Gijsbrechts et al. (2022). One difference: in the paper the actor and the critic share their hidden layers and have separate output heads. In Stable-Baselines3 2.x (`net_arch=dict(pi=[...], vf=[...])`) the actor and the critic are **two separate networks**; the flag `share_features_extractor=True` only shares the input flattening layer, which has no parameters. We kept the separate networks and state this in the paper.
+
+**Hyperparameters** (chosen on season 7/3, *p* = 4, *l* = 2, seed 0, 1M steps; full grid in `results/rl/summary.md`):
+
+| | PPO | A2C |
+|---|---|---|
+| Learning rate | 3·10⁻⁴ (tested 10⁻⁴, 3·10⁻⁴, 10⁻³) | 3·10⁻⁴ (tested 10⁻⁴, 3·10⁻⁴, 7·10⁻⁴) |
+| Entropy coefficient | 0 (tested 0, 0.001) | 0 (tested 0, 0.001) |
+| Parallel environments | 8 | 8 |
+| Rollout length per env | 256 | 20 |
+| Batch size / epochs | 256 / 10 | – |
+| Discount γ / GAE λ | 0.99 / 0.95 | 0.99 / 1.0 |
+| Clip range / value coef. / max grad norm | 0.2 / 0.5 / 0.5 | – / 0.25 / 0.5 |
+| Training steps (main runs) | 2,000,000 | 2,000,000 |
+
+## Key results
+
+Season 7/3 (mean demand 7 for four periods, then 3 for four periods), gap to the exact optimum in %. Learning agents: mean ± standard deviation over 3 seeds, range in brackets.
+
+| *p* | *l* | Paper's base-stock | Best constant order | Lead-time-aware rule, capped | Myopic 2-period | **PPO** | A2C | PPO without phase |
+|---|---|---|---|---|---|---|---|---|
+| 4 | 2 | 64.5 | 48.0 | 3.8 | 0.4 | **3.9 ± 0.1** (3.8–4.0) | 15.6 ± 11.2 (8.6–28.6) | 46.9 ± 1.5 (45.2–48.0) |
+| 4 | 3 | 85.8 | 41.4 | 5.5 | 1.0 | **3.6 ± 2.1** (1.5–5.7) | 17.3 ± 20.9 (4.0–41.4) | 41.4 ± 0.0 (41.4–41.4) |
+| 9 | 2 | 65.4 | 89.4 | 2.6 | 0.3 | **5.7 ± 3.1** (3.6–9.2) | 14.7 ± 5.9 (9.7–21.2) | – |
+| 9 | 3 | 77.4 | 76.7 | 4.0 | 0.8 | **3.6 ± 1.4** (2.8–5.3) | 14.4 ± 9.4 (4.7–23.5) | – |
+
+What we read from this:
+
+- **PPO learns a good seasonal policy.** With the phase in the state it ends 1.5–9.2 % above the optimum. With lead time 3 it beats the capped lead-time-aware rule on average (3.6 % vs. 5.5 % and 4.0 %); with lead time 2 it is about as good (*p* = 4) or worse (*p* = 9, pulled up by one seed at 9.2 %).
+- **It does not reach the 2-period myopic policy** (0.3–1.0 %). That policy computes expected costs from the known demand model; PPO only sees sampled demand.
+- **The phase is the key input.** Without it, PPO settles on ordering a constant 4 units every period in 4 of 6 runs, which is exactly the best constant-order policy (41–48 %). That is better than the paper's single base-stock level (64.5 % and 85.8 %) but about 40 percentage points worse than PPO with the phase.
+- **A2C is much less reliable.** Mean gaps of 14–17 % with a wide spread between seeds; one seed (*p* = 4, *l* = 3) also collapsed to the constant order of 4.
+- **The greedy policy is slightly better than the sampled one.** For PPO the stochastic policy costs 0.5–0.7 percentage points more on average (`results/rl/summary.md`).
+
+Figures: `figures/rl_learning_curves.png` (gap during training, all seeds) and `figures/rl_phase_value.png` (all policies side by side for *p* = 4).
+
+Results of the heuristics in all 12 seasonal settings are in `results/B_seasonal_gaps_12_settings.txt`.
+
 ## Repository structure
 
 ```
-notebooks/topic8_inventory_models.ipynb   main notebook (parts A-D, with outputs)
-src/seasonal_inventory.py                 the same code as an importable module
-results/                                  result tables printed by the notebook
+notebooks/topic8_inventory_models.ipynb   parts A-D, with outputs
+src/seasonal_inventory.py                 exact solver (relative value iteration), heuristics, simulation
+src/rl_env.py                             Gymnasium environment
+src/rl_eval.py                            reads a trained network's policy and scores it exactly
+scripts/check_env.py                      environment checks
+scripts/train.py                          trains one PPO or A2C agent
+scripts/run_experiments.py                runs every job of a config file
+scripts/summarize.py                      result tables and figures
+scripts/reevaluate.py                     re-scores all saved models
+configs/tuning.json, configs/main.json    the experiments we ran
+results/                                  tables of parts A-C
+results/rl/                               one JSON per training run (learning curve, gaps, settings),
+                                          summary.md / summary.csv, trained models in models/
 figures/                                  figures used in the presentation
 requirements.txt
 ```
 
-## Key results so far
+## Software
 
-Season 7/3, *p* = 4, *l* = 3, gap to the exact optimum:
-
-| Policy | Gap |
-|---|---|
-| Paper's base-stock (one level, assumes stationary demand) | 85.8 % |
-| Naive seasonal base-stock (level from the current phase) | 167.4 % |
-| Lead-time-aware seasonal base-stock | 7.6 % |
-| Lead-time-aware, capped | 5.5 % |
-| Seasonal myopic 2-period (needs the full demand model) | 1.0 % |
-
-Planning for the demand until the order arrives cuts the cost per period from 8.43 to 4.88. Full tables for all 12 settings are in `results/`.
+Python 3.13, NumPy 2, PyTorch 2.16 (CPU), Gymnasium 1.4, Stable-Baselines3 2.9. Each run uses one CPU thread (`--threads 1`); all runs were done on a 2-core machine without a GPU. Seeds are fixed per run, but PyTorch does not guarantee bit-identical results across machines, so repeated runs can differ slightly.
 
 ## Use of AI tools
 
-We used AI assistants (as allowed in the seminar) to help write and check code and to structure our material. Every result was checked against the paper and by the sanity checks in the notebook. The conversation logs are listed in the appendix of our seminar paper.
+We used AI assistants (as allowed in the seminar) to help write and check code and to structure our material. Every result was checked against the paper and by the sanity checks in the notebook and in `scripts/check_env.py`. The tools, their purpose and how we verified their output are listed in the declaration of AI-assisted work in our seminar paper.
 
 ## License
 
