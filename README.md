@@ -55,6 +55,7 @@ python scripts/run_experiments.py configs/tuning.json --parallel 2   # 12 tuning
 python scripts/run_experiments.py configs/main.json --parallel 2     # 30 main runs, ~2 h on 2 cores
 python scripts/summarize.py                              # tables in results/rl/, figures in figures/
 python scripts/reevaluate.py                             # optional: re-score every saved model exactly
+python scripts/policy_regression.py                      # which state inputs drive the order, ~1 min
 ```
 
 `run_experiments.py` skips runs whose result file already exists, so delete `results/rl/<run>.json` to repeat a run. No GPU is needed.
@@ -99,6 +100,13 @@ What we read from this:
 - **A2C is much less reliable.** Mean gaps of 14–17 % with a wide spread between seeds; one seed (*p* = 4, *l* = 3) also collapsed to the constant order of 4.
 - **The greedy policy is slightly better than the sampled one.** For PPO the stochastic policy costs 0.5–0.7 percentage points more on average (`results/rl/summary.md`).
 
+**What did PPO learn? A regression study** (`scripts/policy_regression.py`, Dr. Boran's suggestion). We run each policy for 100,000 periods and regress the order on the visited states. Full table: `results/rl/policy_regression.md`.
+
+- The phase is the input that matters most: leaving it out lowers R² by 0.46–0.65. The inventory position alone explains almost nothing (R² ≤ 0.06).
+- A simple structure, "phase-specific intercept minus *b* × inventory position", explains 97 % of the optimal policy's orders and 88–94 % of PPO's.
+- The slope *b* shows how strongly a policy reacts to a shortfall in the pipeline: the base-stock rule refills 91–93 % of it, the optimal policy 36–57 %, PPO 20–34 %. PPO learned that a damped response is right, but damps a bit too much.
+- PPO, like the optimum, switches its orders *l* periods before the season changes (`figures/rl_policy_orders.png`).
+
 Figures: `figures/rl_learning_curves.png` (gap during training, all seeds) and `figures/rl_phase_value.png` (all policies side by side for *p* = 4).
 
 Results of the heuristics in all 12 seasonal settings are in `results/B_seasonal_gaps_12_settings.txt`.
@@ -115,6 +123,7 @@ scripts/train.py                          trains one PPO or A2C agent
 scripts/run_experiments.py                runs every job of a config file
 scripts/summarize.py                      result tables and figures
 scripts/reevaluate.py                     re-scores all saved models
+scripts/policy_regression.py              regression of the order on the state (interpretability)
 configs/tuning.json, configs/main.json    the experiments we ran
 results/                                  tables of parts A-C
 results/rl/                               one JSON per training run (learning curve, gaps, settings),
