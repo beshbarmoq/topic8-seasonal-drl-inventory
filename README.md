@@ -56,6 +56,10 @@ python scripts/run_experiments.py configs/main.json --parallel 2     # 30 main r
 python scripts/summarize.py                              # tables in results/rl/, figures in figures/
 python scripts/reevaluate.py                             # optional: re-score every saved model exactly
 python scripts/policy_regression.py                      # which state inputs drive the order, ~1 min
+python scripts/run_experiments.py configs/extension.json --parallel 2   # 36 extension runs, ~4 h on 2 cores
+python scripts/heuristics_long_lead.py                   # seasonal rules at l = 4, ~1 h
+python scripts/policy_heatmaps.py --l 4                  # heatmaps for season 7/3, p = 4, l = 4
+python scripts/plot_focus_curves.py 7-3_p4_l3 7-3_p4_l4  # learning curves for the focus settings
 ```
 
 `run_experiments.py` skips runs whose result file already exists, so delete `results/rl/<run>.json` to repeat a run. No GPU is needed.
@@ -111,6 +115,33 @@ Figures: `figures/rl_learning_curves.png` (gap during training, all seeds) and `
 
 Results of the heuristics in all 12 seasonal settings are in `results/B_seasonal_gaps_12_settings.txt`.
 
+
+## Extension after the consultation (22 December 2026)
+
+Following Dr. Boran's feedback we added 36 runs (`configs/extension.json`) and the lead time 4 heuristics:
+
+- **Milder (6/4) and stronger (8/2) season** with PPO and A2C at p = 4, l = 3, and all three seasons at **l = 4**. The exact optimum at l = 4 (8 × 472,311 states) takes about 5 seconds, so every trained policy is still scored exactly.
+- **PPO without the phase at l = 4**, and a **discount factor check** (PPO with γ = 0.999 at 7/3, p = 4, l = 3).
+- **Heatmaps** of the optimal, PPO and lead-time-aware policies (`scripts/policy_heatmaps.py`, figures `heatmap_*`).
+
+Gap to the optimum in %, p = 4, learning agents mean of 3 seeds:
+
+| Season | l | Paper's base-stock | Lead-time-aware rule, capped | Myopic 2 | PPO | A2C |
+|---|---|---|---|---|---|---|
+| 6/4 | 3 | 27.7 | 4.1 | 0.9 | 4.3 | 13.8 |
+| 7/3 | 3 | 85.8 | 5.5 | 1.0 | 3.6 | 17.3 |
+| 8/2 | 3 | 169.8 | 5.2 | 1.7 | 5.2 | 16.7 |
+| 6/4 | 4 | 28.7 | 5.5 | 1.7 | 3.7 | 11.2 |
+| 7/3 | 4 | 77.2 | 6.9 | 1.9 | 2.8 | 20.4 |
+| 8/2 | 4 | 139.6 | 7.5 | 2.4 | 2.8 | 8.6 |
+
+- **The longer the lead time, the more PPO pays off.** The seasonal rule's gap grows with the lead time (2.9–4.7% at l = 2, 4.1–5.5% at l = 3, 5.5–7.5% at l = 4); PPO's does not. At l = 4 PPO beats the rule in all three seasons, at l = 3 only in 7/3, at l = 2 not at all. We therefore use season 7/3, p = 4, l = 4 as the focus setting.
+- **The phase stays the key input:** without it PPO is 30–37% off at l = 4 (mean 34.6%).
+- **γ = 0.999 made PPO worse** (mean 13.2% vs. 3.6%, one seed at 26.1%): with a 1,000-period horizon the value estimates are noisier. We keep γ = 0.99.
+- **Heatmaps:** all three policies switch their orders l periods before the season changes. The rule refills every shortfall in the pipeline fully (orders up to 14 units); the optimum caps and smooths; PPO orders even more evenly and relies mostly on the phase.
+
+Seasonal rules at l = 4: `results/B_seasonal_gaps_l4.txt` (`scripts/heuristics_long_lead.py`, about 1 hour).
+
 ## Repository structure
 
 ```
@@ -124,7 +155,10 @@ scripts/run_experiments.py                runs every job of a config file
 scripts/summarize.py                      result tables and figures
 scripts/reevaluate.py                     re-scores all saved models
 scripts/policy_regression.py              regression of the order on the state (interpretability)
-configs/tuning.json, configs/main.json    the experiments we ran
+scripts/policy_heatmaps.py                heatmaps of the optimal, PPO and rule policies
+scripts/heuristics_long_lead.py           seasonal rules and optimum at lead time 4
+scripts/plot_focus_curves.py              learning curves for chosen settings
+configs/tuning.json, main.json, extension.json   the experiments we ran
 results/                                  tables of parts A-C
 results/rl/                               one JSON per training run (learning curve, gaps, settings),
                                           summary.md / summary.csv, trained models in models/

@@ -22,12 +22,18 @@ RL = os.path.join(ROOT, "results", "rl")
 def heuristics():
     """Gaps of the heuristics per (swing, p, l) from the notebook's table."""
     table = {}
-    for line in open(os.path.join(ROOT, "results", "B_seasonal_gaps_12_settings.txt")):
-        m = re.match(r"(\d)/(\d)\s+(\d)\s+(\d)\s+([\d.]+) \|(.*)", line.strip())
-        if m:
-            vals = [float(v.rstrip("%")) for v in m.group(6).split()]
-            names = ["static", "st.cap", "naive", "nv.cap", "LT-aw", "LT.cap", "tuned", "myop2"]
-            table[(f"{m.group(1)}-{m.group(2)}", int(m.group(3)), int(m.group(4)))] = dict(zip(names, vals))
+    for fname in ("B_seasonal_gaps_12_settings.txt", "B_seasonal_gaps_l4.txt"):
+        path = os.path.join(ROOT, "results", fname)
+        if not os.path.exists(path):
+            continue
+        names = None
+        for line in open(path):
+            if line.strip().startswith("swing"):
+                names = line.split("|")[1].split()
+            m = re.match(r"(\d)/(\d)\s+(\d)\s+(\d)\s+([\d.]+) \|(.*)", line.strip())
+            if m and names:
+                vals = [float(v.rstrip("%")) for v in m.group(6).split()]
+                table[(f"{m.group(1)}-{m.group(2)}", int(m.group(3)), int(m.group(4)))] = dict(zip(names, vals))
     return table
 
 
@@ -49,7 +55,10 @@ def load_runs():
         if f.endswith("optimal_costs.json"):
             continue
         r = json.load(open(f))
+        if "name" not in r:          # other result files in the folder (e.g. regression output)
+            continue
         r["tuning"] = "_lr" in r["name"]
+        r["gamma_test"] = "_g0." in r["name"]
         runs.append(r)
     return runs
 
@@ -62,7 +71,7 @@ def stats(xs):
 def main():
     runs = load_runs()
     heur = heuristics()
-    main_runs = [r for r in runs if not r["tuning"]]
+    main_runs = [r for r in runs if not r["tuning"] and not r["gamma_test"]]
     groups = defaultdict(list)
     for r in main_runs:
         swing = f"{r['lams'][0]:g}-{r['lams'][-1]:g}"
@@ -102,6 +111,21 @@ def main():
             cells.append(stats([r["stochastic_sim_gap_pct"] for r in rs]) if rs else "–")
         lines.append(f"| {s[0].replace('-', '/')} | {s[1]} | {s[2]} | {cells[0]} | {cells[1]} | {cells[2]} |")
 
+    gam = [r for r in runs if r["gamma_test"]]
+    if gam:
+        r0 = gam[0]
+        sw = f"{r0['lams'][0]:g}-{r0['lams'][-1]:g}"
+        base = groups.get((sw, int(r0["p"]), int(r0["l"]), "ppo", True), [])
+        g = r0["hyperparameters"].get("gamma", 0.999)
+        lines += ["", f"## Discount factor check: PPO with γ = {g} vs. 0.99 (season {sw.replace('-', '/')}, "
+                      f"p = {int(r0['p'])}, l = {int(r0['l'])})", "",
+                  "| γ | Gap per seed | Mean | Sampled policy (mean) |", "|---|---|---|---|"]
+        for label, rs in (("0.99", base), (f"{g}", gam)):
+            rs = sorted(rs, key=lambda r: r["seed"])
+            lines.append(f"| {label} | {', '.join(f'{r['final_gap_pct']:.1f}' for r in rs)} | "
+                         f"{np.mean([r['final_gap_pct'] for r in rs]):.1f} | "
+                         f"{np.mean([r['stochastic_sim_gap_pct'] for r in rs]):.1f} |")
+
     tuning = sorted([r for r in runs if r["tuning"]], key=lambda r: (r["algo"], r["final_gap_pct"]))
     if tuning:
         lines += ["", "## Tuning runs (season 7/3, p = 4, l = 2, seed 0, 1M steps)", "",
@@ -129,8 +153,12 @@ def plot_curves(groups, settings, heur):
     n = len(settings)
     if n == 0:
         return
-    fig, axes = plt.subplots(1, n, figsize=(3.2 * n, 3.0), sharey=True, squeeze=False)
-    for ax, s in zip(axes[0], settings):
+    ncol = min(n, 4)
+    nrow = -(-n // ncol)
+    fig, axes = plt.subplots(nrow, ncol, figsize=(3.2 * ncol, 2.7 * nrow), sharey=True, squeeze=False)
+    for ax in axes.flat[n:]:
+        ax.set_visible(False)
+    for ax, s in zip(axes.flat, settings):
         for key, col in colors.items():
             for i, r in enumerate(groups.get(s + key, [])):
                 xs = [c["steps"] / 1e6 for c in r["curve"]]
